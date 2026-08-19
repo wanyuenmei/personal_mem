@@ -177,3 +177,64 @@ def test_requires_exactly_one_backend(tmp_path):
         ScopeRegistry(
             sqlite_path=str(tmp_path / "x.db"), database_url="postgres://x"
         )
+
+
+def test_export_rows_round_trips_through_import(registry, tmp_path):
+    registry.register(
+        "mei",
+        owner_type="third_party",
+        owner_slug="tastebuds",
+        scopes=[("dietary", "food preferences")],
+    )
+    registry.register(
+        "mei", owner_type="user", owner_slug=RESERVED_OWNER_SLUG, scopes=[("travel", "")]
+    )
+    rows = registry.export_rows()
+
+    destination = ScopeRegistry(sqlite_path=str(tmp_path / "copy.db"))
+    assert destination.import_rows(rows) == 2
+    assert destination.export_rows() == rows
+    assert [s.key for s in destination.all("mei")] == ["dietary__tastebuds", "travel__user"]
+
+
+def test_import_rows_preserves_timestamps(registry, tmp_path):
+    row = ("mei", "dietary__tastebuds", "third_party", "tastebuds", "dietary", "food",
+           "2020-01-01T00:00:00+00:00", "2020-06-01T00:00:00+00:00")
+
+    registry.import_rows([row])
+
+    assert registry.export_rows() == [row]
+
+
+def test_import_rows_is_idempotent(registry):
+    row = ("mei", "dietary__tastebuds", "third_party", "tastebuds", "dietary", "food",
+           "2020-01-01T00:00:00+00:00", "2020-06-01T00:00:00+00:00")
+
+    registry.import_rows([row])
+    registry.import_rows([row])
+
+    assert registry.export_rows() == [row]
+
+
+def test_export_rows_filters_by_user(registry):
+    for user in ("mei", "sam"):
+        registry.register(
+            user, owner_type="user", owner_slug=RESERVED_OWNER_SLUG, scopes=[("travel", "")]
+        )
+
+    assert [row[0] for row in registry.export_rows("mei")] == ["mei"]
+    assert [row[0] for row in registry.export_rows()] == ["mei", "sam"]
+
+
+def test_import_rows_rejects_a_malformed_row(registry):
+    with pytest.raises(ValueError, match="expected 8"):
+        registry.import_rows([("mei", "dietary__tastebuds", "third_party")])
+
+
+def test_import_rows_refuses_a_blank_user_id(registry):
+    row = ("  ", "dietary__tastebuds", "third_party", "tastebuds", "dietary", "food",
+           "2020-01-01T00:00:00+00:00", "2020-06-01T00:00:00+00:00")
+
+    with pytest.raises(ValueError, match="tenant-isolation guard"):
+        registry.import_rows([row])
+    assert registry.export_rows() == []

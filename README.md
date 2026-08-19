@@ -172,6 +172,24 @@ Without the WorkOS trio the deploy falls back to capability paths, which need `C
 
 **Troubleshooting:** build fails on `mem0ai` → confirm `mem0ai==2.0.12` still resolves on PyPI; `CREATE EXTENSION vector` error → the Postgres image lacks pgvector, recreate it from a pgvector template; tools error at runtime → check `railway logs`, usually a missing `ANTHROPIC_API_KEY` or `DATABASE_URL`; `/mcp` 404s instead of returning a 401 → one of the three WorkOS vars is missing, so the server is still in capability mode; sign-in dies mid-flow with `error=invalid_target` → `PUBLIC_SERVER_URL` isn't registered in WorkOS as a resource indicator, character for character.
 
+### Bring the data back down
+
+A deployment is a custodian, not an owner, so hosted → local is a supported move rather than an escape hatch. `scripts/migrate_deploy_to_local.py` copies a deployment's Postgres — memories, their vectors, and the consent-scope registry — into the local Chroma + SQLite pair, in two steps:
+
+```bash
+# 1. export -> one JSON file, which doubles as a backup you can keep or re-import
+DEPLOY_DATABASE_URL=<the deploy's Postgres URL> \
+  uv run python scripts/migrate_deploy_to_local.py export
+
+# 2. import -> ~/.context-layer, renaming the tenant on the way in
+uv run python scripts/migrate_deploy_to_local.py import <export.json> \
+  --map-user workos_user_123=mei --dry-run
+```
+
+On Railway the connection string is the **Postgres** service's `DATABASE_PUBLIC_URL` (the internal `DATABASE_URL` only resolves inside Railway's network); the script never writes it into the export.
+
+Nothing is re-embedded and no LLM runs, so the copy is exact and costs nothing: local and deploy share one embedder by deliberate parity, so a stored vector is valid as-is on both sides. The remap is the part that is easy to skip and shouldn't be — an OAuth deploy namespaces memories as `workos_<subject>` while a local stdio run resolves to `USER_ID`, so without `--map-user` the memories land in the store but no local read ever matches them. `--dry-run` shows what would land before anything is written.
+
 ### OAuth mode (WorkOS AuthKit)
 
 The server is an OAuth 2.0 Resource Server, not an authorization server: it publishes `/.well-known/oauth-protected-resource`, answers an unauthenticated `/mcp` with a 401 carrying a `resource_metadata` hint, and verifies the WorkOS-issued bearer token on every subsequent request against WorkOS's public JWKS. Discovery, client registration, and the sign-in page all belong to WorkOS — the connector UIs drive them natively, so there is nothing to paste but the URL.
@@ -222,6 +240,7 @@ scripts/
   inspect_db.py         # dump everything stored about you (the audit view, in embryo)
   backfill.py           # import a Claude data export (estimate first, then --yes)
   verify_oauth.py       # credential-free pre-flight check of a deploy's OAuth wiring
+  migrate_deploy_to_local.py  # pull a deployment's memories + scopes down into the local store
 tests/             # mirrors the layers: tests/<layer>/test_*.py
 docs/              # WorkOS OAuth setup + live-verification runbook
 ARCHITECTURE.md    # layer-by-layer map + request-flow diagram
