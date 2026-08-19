@@ -84,6 +84,24 @@ ON CONFLICT (user_id, key) DO UPDATE SET
     updated_at = excluded.updated_at
 """
 
+# The migration counterpart of _UPSERT: takes a whole row as it already exists
+# in another store and overwrites every column with it, timestamps included.
+# _UPSERT deliberately preserves created_at and stamps updated_at with "now",
+# because it serves live registration; carrying a store to a new machine wants
+# the opposite — the row that lands should be the row that left.
+_IMPORT = """
+INSERT INTO consent_scopes
+    (user_id, key, owner_type, owner_name, name, description, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (user_id, key) DO UPDATE SET
+    owner_type = excluded.owner_type,
+    owner_name = excluded.owner_name,
+    name = excluded.name,
+    description = excluded.description,
+    created_at = excluded.created_at,
+    updated_at = excluded.updated_at
+"""
+
 _SELECT = (
     "SELECT key, owner_type, owner_name, name, description "
     "FROM consent_scopes WHERE user_id = ?"
@@ -270,6 +288,60 @@ class ScopeRegistry:
             cur = conn.execute(self._sql(_DELETE), (user_id, key))
             conn.commit()
             return cur.rowcount > 0
+
+    # --- whole-row primitives, for carrying a registry between backends ----
+    #
+    # `all`/`register` speak ConsentScope, which is the shape the product cares
+    # about and deliberately drops the timestamps. Moving a registry from one
+    # backend to another (the deploy's Postgres down to a local SQLite file, or
+    # back) has to preserve the row exactly, so these two work in raw tuples
+    # instead. Both sides share one column order: ROW_COLUMNS.
+
+    ROW_COLUMNS = (
+        "user_id", "key", "owner_type", "owner_name",
+        "name", "description", "created_at", "updated_at",
+    )
+
+    def export_rows(self, user_id: Optional[str] = None) -> list[tuple]:
+        """Every scope row, as raw tuples in ROW_COLUMNS order.
+
+        `user_id=None` exports the whole registry across all tenants — the one
+        place a None user_id is meaningful rather than a bug, because an
+        operator migrating a store is working below the tenant seam, not
+        serving a request. Pass a user_id to export a single tenant.
+        """
+        statement = f"SELECT {', '.join(self.ROW_COLUMNS)} FROM consent_scopes"
+        params: tuple = ()
+        if user_id is not None:
+            statement += " WHERE user_id = ?"
+            params = (_require_user_id(user_id, op="export consent scopes"),)
+        statement += " ORDER BY user_id, key"
+        with closing(self._connect()) as conn:
+            self._ensure_schema(conn)
+            cur = conn.execute(self._sql(statement), params)
+            return [tuple(row) for row in cur.fetchall()]
+
+    def import_rows(self, rows: Iterable[tuple]) -> int:
+        """Upsert whole rows verbatim, timestamps included; returns the count.
+
+        Idempotent: re-importing the same export overwrites the same rows
+        rather than duplicating them, so a half-finished migration can simply
+        be run again.
+        """
+        rows = [tuple(row) for row in rows]
+        for row in rows:
+            if len(row) != len(self.ROW_COLUMNS):
+                raise ValueError(
+                    f"scope row has {len(row)} values, expected "
+                    f"{len(self.ROW_COLUMNS)} ({', '.join(self.ROW_COLUMNS)})"
+                )
+            _require_user_id(row[0], op="import a consent scope")
+        with closing(self._connect()) as conn:
+            self._ensure_schema(conn)
+            for row in rows:
+                conn.execute(self._sql(_IMPORT), row)
+            conn.commit()
+        return len(rows)
 
     def _list(
         self, conn, user_id: str, *, owner_slug: Optional[str] = None

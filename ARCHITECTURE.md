@@ -56,7 +56,7 @@ above: it's an offline batch layer that seeds the store from existing history
 path. It targets a shared normalized conversation format so downstream backfill
 code is written once, not once per source.
 
-Tests mirror the layers one-for-one (`tests/<layer>/test_*.py`), so a package and its tests move together if it is ever extracted. `scripts/` holds the out-of-band entrypoints that reach these layers without going through MCP: `smoke_test.py` and `inspect_db.py` against the memory layer, `backfill.py` against ingest, `verify_oauth.py` against a deployed instance's OAuth wiring.
+Tests mirror the layers one-for-one (`tests/<layer>/test_*.py`), so a package and its tests move together if it is ever extracted. `scripts/` holds the out-of-band entrypoints that reach these layers without going through MCP: `smoke_test.py` and `inspect_db.py` against the memory layer, `backfill.py` against ingest, `verify_oauth.py` against a deployed instance's OAuth wiring, `migrate_deploy_to_local.py` across both storage backends at once — it reads a deployment's Postgres directly (vectors included, so nothing is re-embedded) and writes the local Chroma + SQLite pair, which is the one operation that has to know both sides of the store split.
 
 ## Auth modes
 
